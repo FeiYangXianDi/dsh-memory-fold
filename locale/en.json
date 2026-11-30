@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Memory fold",
+    "description": "Six-tier session memory (L1/L2/L3 plus DL1/DL2/DL3) with memory handover kept intact, adding billion-context-style in-place folding of L1: stable order and prefix cache, original text on disk and recoverable, multi-generation distillation that keeps summaries sublinear. Also splits memory per workspace directory."
+  }
+}

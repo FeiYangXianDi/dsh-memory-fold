@@ -7,6 +7,8 @@
   "exports": {
     ".": "./index.mjs",
     "./client": "./client.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
@@ -19,6 +21,9 @@
     "client.mjs",
     "star.mjs",
     "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "LICENSE",
     "README.md"
   ],
   "dsh": {
@@ -31,6 +36,7 @@
   },
   "keywords": [
     "dsh",
+    "dsh-plugin",
     "deepseek-harness",
     "memory",
     "context",
@@ -39,10 +45,24 @@
     "plugin"
   ],
   "license": "MIT",
+  "author": "FeiYangXianDi",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FeiYangXianDi/dsh-memory-fold.git"
+  },
+  "homepage": "https://github.com/FeiYangXianDi/dsh-memory-fold#readme",
+  "bugs": {
+    "url": "https://github.com/FeiYangXianDi/dsh-memory-fold/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.2.1"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test"
   }
 }
