@@ -1,0 +1,48 @@
+{
+  "name": "dsh-memory-fold",
+  "version": "2.2.0",
+  "description": "DeepSeek Harness 六层记忆 + L1 原地折叠：原版六层（L1/L2/L3 + DL1/DL2/DL3）与记忆接管完全保留，新增 billion-context 式的前缀友好原地折叠（唯一块 ID、原文落盘、可逆解压）与多代蒸馏（tier-1→2→3）",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "memory.mjs",
+    "fold.mjs",
+    "scope.mjs",
+    "llm.mjs",
+    "settings.mjs",
+    "client.mjs",
+    "star.mjs",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "memory",
+    "context",
+    "compression",
+    "fold",
+    "plugin"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

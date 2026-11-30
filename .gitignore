@@ -1,0 +1,14 @@
+# 依赖
+node_modules/
+
+# 日志与系统垃圾
+*.log
+.DS_Store
+Thumbs.db
+
+# 本地一次性调试脚本（不随仓库发布）
+_dbg_scope*.mjs
+
+# 运行时产物
+*.tmp
+.fold-cache/
