@@ -39,7 +39,7 @@ import { createLlm, createSessionCaller } from './llm.mjs'
 import { layersFromMemory, buildPayload, renderHtml } from './star.mjs'
 import {
   createFoldStore, foldSurface, decompress as decompressFold, foldSummaryLine,
-  distillBlocks, shouldFold, collectNodes, shortHash, stamp,
+  distillBlocks, shouldFold, collectNodes, shortHash, stamp, compressBrakeDecision,
 } from './fold.mjs'
 import {
   loadConfig, configPath, logPath, statusPath, contextPath, sessionsPath,
@@ -789,6 +789,8 @@ export function apply(ctx, patchConfig = {}) {
       minBlocksPerMerge: Number(f.minBlocksPerMerge) || 3,
       maxBlocksPerMerge: Number(f.maxBlocksPerMerge) || 12,
       maxTier: Math.min(3, Math.max(2, Number(f.maxTier) || 3)),
+      // 手动 compress 死螺旋刹车：0=关闭；用 isFinite 保留用户显式设的 0。
+      manualMaxPerTurn: Number.isFinite(Number(f.manualMaxPerTurn)) ? Math.max(0, Number(f.manualMaxPerTurn)) : 2,
     }
   }
   const foldState = () => {
@@ -814,6 +816,20 @@ export function apply(ctx, patchConfig = {}) {
   }
   // 单飞：同一会话不允许两路折叠同时改表面（会互相遮蔽对方刚挑的区间）
   const folding = new Set()
+  // 手动 compress 死螺旋刹车：按会话记「本轮真人消息以来 compress 被调用了几次」。
+  // 新一轮真人消息时清零（见 user/message 分支）；0/未配 = 不启用。
+  // ★ 关键：计「调用次数」而不是「成功折叠次数」——失败循环（每次都 too-small）
+  //   同样会刷屏，只数成功根本挡不住（实测单会话刷了 1588 次全是失败）。
+  const compressBrake = new Map()
+  const brakeKey = (sessionObj) => sessionObj?.id ? String(sessionObj.id) : 'default'
+  const brakeStateOf = (sessionObj) => {
+    const k = brakeKey(sessionObj)
+    if (!compressBrake.has(k)) compressBrake.set(k, { calls: 0, folds: 0 })
+    return compressBrake.get(k)
+  }
+  // 每次 compress 调用先记账（不管成败），这样失败循环也能触发刹车。
+  const noteCompressCall = (sessionObj) => { brakeStateOf(sessionObj).calls += 1 }
+  const noteManualFold = (sessionObj) => { brakeStateOf(sessionObj).folds += 1 }
   async function runFold(sessionObj, { reason = 'auto', force = false, keepRecentMsgs, topicHint } = {}) {
     if (!foldStore) return { ok: false, reason: 'no-store' }
     const sid = sessionObj?.id ? String(sessionObj.id) : 'default'
@@ -1127,7 +1143,10 @@ export function apply(ctx, patchConfig = {}) {
         + '折完如果队首已经堆了几个够厚的块，会自动把它们再合成一个更高层的块（多代蒸馏），'
         + '所以你看到块数没有线性膨胀是正常的。'
         + '默认每轮自动折（fold.autoOnTurnEnd），这个工具用于「现在就折」——'
-        + '比如长任务跑完一个阶段、上下文明显变冗长时。',
+        + '比如长任务跑完一个阶段、上下文明显变冗长时。'
+        + '它只接受 keepRecentMsgs / topicHint 两个参数，不要往里塞 content 或其他大段文本。'
+        + '注意：同一个真人轮次里 compress 的调用次数有限（fold.manualMaxPerTurn，默认 2，成功失败都算），'
+        + '超了会被拦下——不要反复调用本工具，反复调用只会卡住任务、推不动进展。',
       parameters: {
         type: 'object',
         properties: {
@@ -1139,12 +1158,25 @@ export function apply(ctx, patchConfig = {}) {
       async execute(args = {}, exec) {
         const session = exec?.agent?.session
         if (!session) return '折叠失败：拿不到当前会话对象。'
+        // ★ 死螺旋刹车：手动 compress 不受内部触发门约束（force:true），
+        //   且失败（too-small）也算一次调用——必须在入口按「本轮真人消息以来
+        //   compress 调用次数」设预算，成功/失败一视同仁，否则失败循环刷不停。
+        //   先记账再判断：被拦下的这次也算一次（防止绕过预算无限重试）。
+        noteCompressCall(session)
+        const brake = compressBrakeDecision(brakeStateOf(session), foldCfg())
+        if (!brake.ok && brake.reason === 'budget-exhausted') {
+          audit('COMPRESS_BRAKE', `${brakeKey(session)} calls=${brake.calls} folds=${brake.folds}/${brake.limit}`)
+          return `已阻止：这一轮你已经调用 compress ${brake.calls} 次（上限 fold.manualMaxPerTurn=${brake.limit}，成功 ${brake.folds} 次）。\n`
+            + '继续 compress 只会把工具结果反复折走、或一直返回「可折区太小」，任务无法推进——请停下折叠，直接继续当前任务。\n'
+            + '确实需要再折：等下一条真人消息会自动重置计数；或在设置里调高 fold.manualMaxPerTurn（0=不限制）。'
+        }
         const r = await runFold(session, {
           reason: 'tool',
           force: true,
           keepRecentMsgs: Number.isFinite(Number(args.keepRecentMsgs)) ? Number(args.keepRecentMsgs) : undefined,
           topicHint: String(args.topicHint || '').trim() || undefined,
         })
+        if (r.ok) noteManualFold(session)
         if (!r.ok) {
           const why = {
             'under-trigger': '可折区还不够大（比 fold.minSpanChars 小），先不折。',
@@ -1455,6 +1487,8 @@ export function apply(ctx, patchConfig = {}) {
       if (event.type === 'user/message') {
         // 只记真人输入：agent.inject / skill / cron 也走这个事件，但它们 source.kind 不是 'user'
         if (d.source?.kind !== 'user') return
+        // 新一轮真人消息：手动 compress 的刹车额度清零（上一轮的折叠已用完）。
+        compressBrake.delete(brakeKey(sessionObj))
         const t = takeText(d.content)
         if (!t) return
         buf.user.push(t.slice(0, capFor(sid).user))

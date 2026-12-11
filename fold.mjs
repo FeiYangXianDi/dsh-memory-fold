@@ -937,6 +937,35 @@ export function renderRestoreDeep(rec, read) {
 }
 
 // ============================================================
+// 手动 compress 死螺旋刹车
+// ============================================================
+
+/**
+ * 判断一次「手动 compress」是否还放行——纯函数，方便单测，不碰会话状态。
+ *
+ * 背景：compress 工具是 force:true，绕过所有触发/增速/填充门。模型一旦
+ * 进入「反复调用 compress」的死螺旋，就会把工具自己的结果也折掉，任务
+ * 永远推进不了。更要命的是失败循环：可折区太小导致每次 compress 都返回
+ * 「too-small」，模型继续调，调用参数与失败结果又撑大上下文，永远出不来。
+ * 所以这里按「每个真人轮次的 compress 调用次数」设预算——成功、失败都算，
+ * 而不是只数成功折叠（只数成功挡不住失败螺旋，实测单会话刷了 1588 次）。
+ *
+ * @param {{calls?:number, folds?:number}} state  该会话本轮已用额度
+ * @param {{manualMaxPerTurn?:number}} cfg        折叠配置
+ * @returns {{ok:boolean, reason?:string, calls:number, folds:number, limit:number}}
+ */
+export function compressBrakeDecision(state = {}, cfg = {}) {
+  const folds = Math.max(0, Number(state.folds) || 0)
+  // 调用次数（含失败）为主；老 state 可能只有 folds，取两者较大者兼容。
+  const calls = Math.max(folds, 0, Number(state.calls) || 0)
+  const limit = Math.max(0, Number(cfg.manualMaxPerTurn) || 0)
+  // 0（或未配）= 关闭刹车，保持旧行为。
+  if (limit === 0) return { ok: true, calls, folds, limit }
+  if (calls >= limit) return { ok: false, reason: 'budget-exhausted', calls, folds, limit }
+  return { ok: true, calls, folds, limit }
+}
+
+// ============================================================
 // 折叠 / 解压
 // ============================================================
 

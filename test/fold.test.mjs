@@ -21,7 +21,7 @@ import {
   extractiveSummary, renderFoldBlock, renderRestore, transcriptOf,
   createFoldStore, foldSurface, decompress, shortHash, nextFoldId, fallbackTopic,
   shouldFold, GATE_REASON, dedupeNodes, planDistill, DISTILL_REASON, distillBlocks,
-  collectOriginals, extractiveDistill,
+  collectOriginals, extractiveDistill, compressBrakeDecision,
 } from '../fold.mjs'
 
 // ============================================================
@@ -802,4 +802,57 @@ test('extractiveDistill：没有模型时按块合并、去掉重复行，并写
   assert.ok(text.includes('fb_a') && text.includes('fb_b'))
   assert.ok(text.includes('留在原位') && text.includes('测试全过'))
   assert.ok(text.includes('拼接式蒸馏'))
+})
+
+// ============================================================
+// 手动 compress 死螺旋刹车
+// ============================================================
+
+test('compressBrakeDecision：limit=0 时不启用刹车（旧行为）', () => {
+  for (const cfg of [{ manualMaxPerTurn: 0 }, {}, { manualMaxPerTurn: undefined }]) {
+    const d = compressBrakeDecision({ folds: 999 }, cfg)
+    assert.equal(d.ok, true, '未配置/0 时必须放行')
+    assert.equal(d.limit, 0)
+  }
+})
+
+test('compressBrakeDecision：未达上限放行，达到上限拦下', () => {
+  const cfg = { manualMaxPerTurn: 2 }
+  assert.equal(compressBrakeDecision({ calls: 0 }, cfg).ok, true)
+  assert.equal(compressBrakeDecision({ calls: 1 }, cfg).ok, true)
+  const blocked = compressBrakeDecision({ calls: 2 }, cfg)
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.reason, 'budget-exhausted')
+  assert.equal(compressBrakeDecision({ calls: 3 }, cfg).ok, false)
+})
+
+test('compressBrakeDecision：失败循环也算调用（calls>0 而 folds=0 也必须拦下）', () => {
+  // 回归测试：旧实现只数 folds，遇到「每次都 too-small」的失败循环永远拦不住，
+  // 实测单会话刷了 1588 次。这里确保按调用次数就能触发刹车。
+  const cfg = { manualMaxPerTurn: 3 }
+  const state = { calls: 3, folds: 0 }  // 调了 3 次，全是失败
+  const d = compressBrakeDecision(state, cfg)
+  assert.equal(d.ok, false)
+  assert.equal(d.reason, 'budget-exhausted')
+  assert.equal(d.calls, 3)
+  assert.equal(d.folds, 0)
+})
+
+test('compressBrakeDecision：兼容只有 folds 的旧 state', () => {
+  const cfg = { manualMaxPerTurn: 2 }
+  assert.equal(compressBrakeDecision({ folds: 2 }, cfg).ok, false)
+  assert.equal(compressBrakeDecision({ folds: 1 }, cfg).ok, true)
+})
+
+test('compressBrakeDecision：folds/calls 缺失或负数按 0 处理', () => {
+  const cfg = { manualMaxPerTurn: 1 }
+  assert.equal(compressBrakeDecision({}, cfg).ok, true)
+  assert.equal(compressBrakeDecision({ calls: -5, folds: -5 }, cfg).ok, true)
+  assert.equal(compressBrakeDecision({ calls: 1 }, cfg).ok, false)
+})
+
+test('compressBrakeDecision：limit 负数按 0 处理（不启用）', () => {
+  const d = compressBrakeDecision({ folds: 5 }, { manualMaxPerTurn: -3 })
+  assert.equal(d.ok, true)
+  assert.equal(d.limit, 0)
 })
