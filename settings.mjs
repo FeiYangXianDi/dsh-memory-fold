@@ -395,6 +395,13 @@ export const SCHEMA = [
     hint: '可折区不足这么多字就先不折——折一块太小的不划算，还会让块越造越多（每块都有块头开销）。',
   },
   {
+    group: '折叠', path: 'fold.forcedMinSpanChars', type: 'number', default: 200, min: 100, max: 8000, step: 100,
+    label: 'force 折叠单块下限（字）',
+    hint: '模型手动调用 compress（force）时用的单块下限，默认 200 字。自动折叠仍用上面的「单块最少字数」，'
+      + '免得小段也折成块；但手动调用放宽下限，是为了让每次 compress 都能真折成功，'
+      + '避免反复返回「可折区太小」把死螺旋刷深。',
+  },
+  {
     group: '折叠', path: 'fold.maxSpanChars', type: 'number', default: 40000, min: 1000, max: 500000, step: 1000,
     label: '单块最多字数',
     hint: '一块揽太多，摘要会糊；超过这个量就少折几条，下次再折剩下的。',

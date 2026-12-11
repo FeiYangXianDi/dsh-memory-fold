@@ -965,6 +965,33 @@ export function compressBrakeDecision(state = {}, cfg = {}) {
   return { ok: true, calls, folds, limit }
 }
 
+/**
+ * 剥掉模型误传给 compress 的 content 正文参数。
+ *
+ * 实测（session-37d75e99）：1596/1656 次调用把正文塞进 content（最长 8718 字、
+ * 平均 3041 字），工具说明明明写了「不要塞」，模型仍照塞。这些正文既占调用体积、
+ * 又成为下一段可折内容，直接喂大死螺旋。这里在入口统一丢弃并记录字数，
+ * 让调用方据此给模型一句纠正反馈——正文绝不进摘要、不进 topicHint。
+ *
+ * @param {object} args
+ * @returns {{args:object, droppedContent:boolean, droppedChars:number}}
+ */
+export function sanitizeCompressArgs(args = {}) {
+  const clean = {}
+  let droppedChars = 0
+  let droppedContent = false
+  for (const key of Object.keys(args || {})) {
+    if (key === 'content') {
+      const v = args[key]
+      droppedChars += typeof v === 'string' ? v.length : JSON.stringify(v ?? '').length
+      droppedContent = true
+      continue
+    }
+    clean[key] = args[key]
+  }
+  return { args: clean, droppedContent, droppedChars }
+}
+
 // ============================================================
 // 折叠 / 解压
 // ============================================================
@@ -1007,9 +1034,17 @@ export async function foldSurface(o = {}) {
   }
 
   const keepRecentMsgs = Math.max(0, Number(o.keepRecentMsgs ?? cfg.keepRecentMsgs ?? 24))
+  // 「让折叠能成功」：手动/工具调用是 force，本就该折一段；但 minSpanChars 默认
+  // 8000，实测部署后 535 次返回 too-small、只有 12 次真折成——模型拿不到成功反馈，
+  // 只会反复重试把死螺旋刷得更深。所以 force 时把单块下限放宽到 forcedMinSpanChars，
+  // 只要有一段合法可遮区就真折掉；自动折叠仍走完整 minSpanChars，免得块越造越多。
+  const fullMin = Math.max(0, Number(cfg.minSpanChars ?? 2000))
+  const minSpanChars = force
+    ? Math.min(fullMin, Math.max(0, Number(cfg.forcedMinSpanChars ?? 200)))
+    : fullMin
   const plan = planFold(infos, {
     keepRecentMsgs,
-    minSpanChars: cfg.minSpanChars,
+    minSpanChars,
     maxSpanChars: cfg.maxSpanChars,
     protectIntent: cfg.protectIntent !== false,
   })

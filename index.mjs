@@ -40,6 +40,7 @@ import { layersFromMemory, buildPayload, renderHtml } from './star.mjs'
 import {
   createFoldStore, foldSurface, decompress as decompressFold, foldSummaryLine,
   distillBlocks, shouldFold, collectNodes, shortHash, stamp, compressBrakeDecision,
+  sanitizeCompressArgs,
 } from './fold.mjs'
 import {
   loadConfig, configPath, logPath, statusPath, contextPath, sessionsPath,
@@ -791,6 +792,8 @@ export function apply(ctx, patchConfig = {}) {
       maxTier: Math.min(3, Math.max(2, Number(f.maxTier) || 3)),
       // 手动 compress 死螺旋刹车：0=关闭；用 isFinite 保留用户显式设的 0。
       manualMaxPerTurn: Number.isFinite(Number(f.manualMaxPerTurn)) ? Math.max(0, Number(f.manualMaxPerTurn)) : 2,
+      // 让折叠能成功：手动/工具 force 调用时的单块下限（默认 200 字）
+      forcedMinSpanChars: Number.isFinite(Number(f.forcedMinSpanChars)) ? Math.max(0, Number(f.forcedMinSpanChars)) : 200,
     }
   }
   const foldState = () => {
@@ -1144,7 +1147,8 @@ export function apply(ctx, patchConfig = {}) {
         + '所以你看到块数没有线性膨胀是正常的。'
         + '默认每轮自动折（fold.autoOnTurnEnd），这个工具用于「现在就折」——'
         + '比如长任务跑完一个阶段、上下文明显变冗长时。'
-        + '它只接受 keepRecentMsgs / topicHint 两个参数，不要往里塞 content 或其他大段文本。'
+        + '它只接受 keepRecentMsgs / topicHint 两个参数；误传的 content 正文会被自动丢弃并提示，不会进入折叠。'
+        + '同一轮里手动 force 折叠已放宽单块下限（fold.forcedMinSpanChars，默认 200 字），让小段也能真折成功。'
         + '注意：同一个真人轮次里 compress 的调用次数有限（fold.manualMaxPerTurn，默认 2，成功失败都算），'
         + '超了会被拦下——不要反复调用本工具，反复调用只会卡住任务、推不动进展。',
       parameters: {
@@ -1156,8 +1160,16 @@ export function apply(ctx, patchConfig = {}) {
       },
       output,
       async execute(args = {}, exec) {
+        // content 参数处理：模型大量误传 content 正文（实测 1598 次、最长 8718 字），
+        // 既撑大调用又喂大死螺旋。入口统一丢弃并给一句纠正反馈，正文绝不进折叠。
+        const sanitized = sanitizeCompressArgs(args)
+        args = sanitized.args
+        const contentNote = sanitized.droppedContent
+          ? `\n（已忽略你误传的 content 参数 ${sanitized.droppedChars} 字：compress 不接收正文，请只传 keepRecentMsgs / topicHint。）`
+          : ''
+        if (sanitized.droppedContent) audit('COMPRESS_DROP_CONTENT', `${sanitized.droppedChars} chars`)
         const session = exec?.agent?.session
-        if (!session) return '折叠失败：拿不到当前会话对象。'
+        if (!session) return '折叠失败：拿不到当前会话对象。' + contentNote
         // ★ 死螺旋刹车：手动 compress 不受内部触发门约束（force:true），
         //   且失败（too-small）也算一次调用——必须在入口按「本轮真人消息以来
         //   compress 调用次数」设预算，成功/失败一视同仁，否则失败循环刷不停。
@@ -1169,6 +1181,7 @@ export function apply(ctx, patchConfig = {}) {
           return `已阻止：这一轮你已经调用 compress ${brake.calls} 次（上限 fold.manualMaxPerTurn=${brake.limit}，成功 ${brake.folds} 次）。\n`
             + '继续 compress 只会把工具结果反复折走、或一直返回「可折区太小」，任务无法推进——请停下折叠，直接继续当前任务。\n'
             + '确实需要再折：等下一条真人消息会自动重置计数；或在设置里调高 fold.manualMaxPerTurn（0=不限制）。'
+            + contentNote
         }
         const r = await runFold(session, {
           reason: 'tool',
@@ -1192,7 +1205,7 @@ export function apply(ctx, patchConfig = {}) {
               + '这是有意的：只折已经用完的增量，才不会把正在用的内容折走。急着折可以忽略——它每轮都会再判断一次。',
             'under-fill': `上下文还没用到窗口的 ${Math.round(foldCfg().minFillRatio * 100)}%（fold.windowChars × 比例），先不折。`,
           }[r.reason]
-          return `没有折叠：${why || r.reason}`
+          return `没有折叠：${why || r.reason}` + contentNote
         }
         return [
           `已折叠 [${r.id}]：${r.span.messages} 条消息 / ${r.span.chars} 字 → 摘要块（${r.by === 'model' ? '模型摘要' : '抽取式摘要'}）`,
@@ -1201,7 +1214,7 @@ export function apply(ctx, patchConfig = {}) {
           `会话可见字数 ${r.surfaceChars} → ${r.surfaceCharsAfter}（估算）`,
           r.distill ? `顺带多代蒸馏：${r.distill.sources.length} 个块 → tier-${r.distill.tier} 块 [${r.distill.id}]` : '',
           `要看原文：decompress {id:"${r.id}"}；只拿文件：decompress {id:"${r.id}", mode:"file"}`,
-        ].filter(Boolean).join('\n')
+        ].filter(Boolean).join('\n') + contentNote
       },
     },
     {

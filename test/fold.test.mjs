@@ -21,7 +21,7 @@ import {
   extractiveSummary, renderFoldBlock, renderRestore, transcriptOf,
   createFoldStore, foldSurface, decompress, shortHash, nextFoldId, fallbackTopic,
   shouldFold, GATE_REASON, dedupeNodes, planDistill, DISTILL_REASON, distillBlocks,
-  collectOriginals, extractiveDistill, compressBrakeDecision,
+  collectOriginals, extractiveDistill, compressBrakeDecision, sanitizeCompressArgs,
 } from '../fold.mjs'
 
 // ============================================================
@@ -855,4 +855,43 @@ test('compressBrakeDecision：limit 负数按 0 处理（不启用）', () => {
   const d = compressBrakeDecision({ folds: 5 }, { manualMaxPerTurn: -3 })
   assert.equal(d.ok, true)
   assert.equal(d.limit, 0)
+})
+
+
+// ============================================================
+// 后两项优化：content 参数处理 + 让折叠能成功
+// ============================================================
+
+test('sanitizeCompressArgs：丢弃误传的 content，保留合法参数并报告字数', () => {
+  const body = '一大段正文'.repeat(10)
+  const r = sanitizeCompressArgs({ content: body, keepRecentMsgs: 8, topicHint: '主题' })
+  assert.equal(r.droppedContent, true)
+  assert.equal(r.droppedChars, body.length)
+  assert.equal(r.args.content, undefined, '正文绝不能留在传给折叠的参数里')
+  assert.equal(r.args.keepRecentMsgs, 8)
+  assert.equal(r.args.topicHint, '主题')
+})
+
+test('sanitizeCompressArgs：没有 content 时原样返回，droppedContent=false', () => {
+  const r = sanitizeCompressArgs({ keepRecentMsgs: 4 })
+  assert.equal(r.droppedContent, false)
+  assert.equal(r.droppedChars, 0)
+  assert.deepEqual(r.args, { keepRecentMsgs: 4 })
+})
+
+test('foldSurface：force 折叠用放宽的单块下限，小段也能折成功', async () => {
+  const cfg = { enabled: true, keepRecentMsgs: 3, minSpanChars: 8000, forcedMinSpanChars: 10, maxSpanChars: 1e6, useModel: false }
+  // 自动折叠仍走完整下限 8000 → 小段返回 too-small
+  const auto = await foldSurface({
+    session: fakeSession(sampleEvents()), store: storeIn(mkdtempSync(join(tmpdir(), 'fold-'))),
+    cfg, reason: 'auto',
+  })
+  assert.equal(auto.ok, false)
+  assert.equal(auto.reason, PLAN_REASON.TOO_SMALL)
+  // 手动/tool force 走 forcedMinSpanChars=10 → 真折成功
+  const forced = await foldSurface({
+    session: fakeSession(sampleEvents()), store: storeIn(mkdtempSync(join(tmpdir(), 'fold-'))),
+    cfg, reason: 'tool', force: true,
+  })
+  assert.equal(forced.ok, true, JSON.stringify(forced))
 })
